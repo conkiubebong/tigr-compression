@@ -1,0 +1,201 @@
+# tigr-compression / compression.tg  (ONO-0496)
+#
+# Pure-Tigr implementation of the `compression` module's `gzip_decompress`
+# entry point, for the SELF-HOSTED compiler only.
+#
+# The Rust-hosted compiler (tigr.exe) already has `compression.gzip_decompress`
+# built in (`tigr_eval/src/lib.rs`, via flate2's `GzDecoder`) - `import
+# compression`/`from compression import ...` always dispatches straight there,
+# never to a user file (`crates/tigr_cli/src/modloader.rs`'s
+# `DISPATCH_STDLIB_MODULES` list, which this file's module name is
+# deliberately a member of), so this file changes NOTHING about how the
+# Rust-hosted compiler behaves on `tigr-zip`'s `import compression`.
+#
+# The SELF-HOSTED compiler (`self_hosting/pipeline/pipeline_v2.tg`) has no
+# such builtin at all (`self_hosting/native/README_WIN.md`: "Not done:
+# `compression.gzip_decompress` / `gzip_compress`"); it only knows
+# "compression" is a RESERVED name that it is allowed to accept without a
+# backing file (`mod_is_reserved`/`mod_builtin_provides`), and its own
+# incomplete argument-count/type checking for that reserved-but-fileless
+# case is what produced the corpus failure this fixes:
+#   lib:tigr-zip/combined_and_verified, lib:tigr-zip/test_zip_reader:
+#   "module compression has no method `gzip_decompress` taking N
+#   argument(s) of these types" (TIGRC-REJECTS).
+# Its module loader (`mod_resolve` -> `mod_locate`) searches the program's
+# own folder, then the entry file's folder, then every `--path` search
+# folder, for a REAL `compression.tg` BEFORE ever falling back to the
+# reserved/fileless case - so once this file's directory is on that search
+# path (it is, automatically: `self_hosting/tests/corpus/run_corpus.py`'s
+# `lib_paths()` walks every directory under `.scratch/new-repos` that holds
+# a `.tg` file and passes each one as `--path` for every "lib" corpus
+# program), the self-hosted compiler loads this real module instead, with
+# a real, fully-typed `gzip_decompress` function.
+#
+# Contract (matches the Rust-hosted builtin's observable behavior - see
+# `tigr-zip/README.md` "Why DEFLATE is only a partial win" and
+# `tigr_eval/src/lib.rs`'s `GzDecoder::read_to_string` call):
+#
+#   gzip_decompress(b64: str) -> str
+#
+#   `b64` is RFC 4648 standard-alphabet base64 of a COMPLETE gzip stream
+#   (RFC 1952: 10-byte fixed header, then optional FEXTRA/FNAME/FCOMMENT/
+#   FHCRC fields selected by the header's flag byte, then a raw DEFLATE
+#   payload, then an 8-byte CRC32+ISIZE trailer) - NOT a bare deflate
+#   stream like a ZIP entry's method-8 payload (that distinction, and why
+#   `tigr-zip/zip_reader.tg` synthesizes a minimal gzip wrapper around a
+#   ZIP entry's raw deflate bytes before calling this, is explained in
+#   `tigr-zip/README.md`).
+#
+#   Per STANDARDS.md 2.4 (public API must raise on failure, not return a
+#   sentinel), this raises `ValueError` rather than returning a sentinel
+#   result, on:
+#     - a non-gzip header (bad magic bytes, or a compression method other
+#       than 8/deflate),
+#     - a truncated gzip container (too short for its own fixed header,
+#       its FEXTRA/FNAME/FCOMMENT fields, or its CRC32+ISIZE trailer),
+#     - a truncated/corrupt DEFLATE payload (propagated from
+#       `tigr-deflate`'s `inflate()`, which raises `ValueError` itself as
+#       of ONO-0496's first pass - ONE caller down the stack, no
+#       `try`/`except` needed here, the exception just propagates),
+#     - a CRC32 or ISIZE trailer mismatch against the actually-decompressed
+#       bytes (the check `flate2`'s `GzDecoder` also performs),
+#     - decompressed bytes that are not valid UTF-8 - the Rust-hosted
+#       builtin traps here too (`GzDecoder::read_to_string` requires valid
+#       UTF-8 and fails otherwise: "gzip decompress failed: stream did not
+#       contain valid UTF-8"), so this is not a new restriction this
+#       module invents, just the same one enforced in pure Tigr instead of
+#       by Rust's standard library.
+#
+# Depends on, via TIGR_PATH / the self-hosted compiler's `--path` (reused
+# as-is, never reimplemented, per this family's "one canonical algorithm"
+# convention - see each sibling repo's own README "cross-repo duplication
+# audit" notes):
+#   - tigr-deflate's `inflate` (the raw DEFLATE decoder this module's own
+#     ONO-0496 pass added error-signaling to),
+#   - tigr-bytesutil's `hexcodec` (`bytes_to_hex`/`hex_to_bytes` - the
+#     narrow hex-`str` edge `inflate` itself requires, see that module's
+#     header comment),
+#   - tigr-base64's `base64` (`b64_decode`),
+#   - tigr-checksums' `crc32` (same canonical table-driven CRC-32
+#     `tigr-zip/zip_reader.tg` already delegates to for its own, separate,
+#     ZIP-central-directory CRC check).
+
+from deflate import inflate
+from hexcodec import bytes_to_hex, hex_to_bytes
+from base64 import b64_decode
+from crc32 import crc32
+
+def _u16le(data: list[int], i: int) -> int:
+    return data[i] + data[i + 1] * 256
+
+def _u32le(data: list[int], i: int) -> int:
+    return data[i] + data[i + 1] * 256 + data[i + 2] * 65536 + data[i + 3] * 16777216
+
+def _skip_cstring(data: list[int], pos: int) -> int:
+    """Index just past the next NUL byte at/after `pos` (a gzip FNAME/
+    FCOMMENT field is a NUL-terminated string). Raises `ValueError` if
+    `data` runs out first - a header whose declared flags promise a field
+    that never actually ends is corrupt/truncated, not an empty field."""
+    i: int = pos
+    n: int = len(data)
+    while i < n and data[i] != 0:
+        i = i + 1
+    if i >= n:
+        raise ValueError("tigr-compression: truncated gzip header (unterminated name/comment field)")
+    return i + 1
+
+def _utf8_bytes_to_str(data: list[int]) -> str:
+    """Strict UTF-8 decode of a `list[int]` byte buffer: raises
+    `ValueError` on a truncated or malformed multi-byte sequence, matching
+    the Rust-hosted builtin's `GzDecoder::read_to_string` UTF-8 trap (see
+    the module header comment above). Same 1/2/3/4-byte-sequence shape as
+    `tigr-bytesutil/strbytes.tg`'s `hex_to_str`, operating on raw bytes
+    directly instead of a hex `str` (this module already has the
+    decompressed bytes as a `list[int]`, so hex-round-tripping them again
+    just to reuse that function would be pure waste)."""
+    out: str = ""
+    i: int = 0
+    n: int = len(data)
+    while i < n:
+        b0: int = data[i]
+        if b0 < 0x80:
+            out = out + chr(b0)
+            i = i + 1
+        elif (b0 & 0xE0) == 0xC0:
+            if i + 1 >= n or (data[i + 1] & 0xC0) != 0x80:
+                raise ValueError("tigr-compression: decompressed data is not valid UTF-8")
+            b1: int = data[i + 1]
+            cp: int = ((b0 & 0x1f) << 6) | (b1 & 0x3f)
+            out = out + chr(cp)
+            i = i + 2
+        elif (b0 & 0xF0) == 0xE0:
+            if i + 2 >= n or (data[i + 1] & 0xC0) != 0x80 or (data[i + 2] & 0xC0) != 0x80:
+                raise ValueError("tigr-compression: decompressed data is not valid UTF-8")
+            b1b: int = data[i + 1]
+            b2: int = data[i + 2]
+            cp2: int = ((b0 & 0x0f) << 12) | ((b1b & 0x3f) << 6) | (b2 & 0x3f)
+            out = out + chr(cp2)
+            i = i + 3
+        elif (b0 & 0xF8) == 0xF0:
+            if i + 3 >= n or (data[i + 1] & 0xC0) != 0x80 or (data[i + 2] & 0xC0) != 0x80 or (data[i + 3] & 0xC0) != 0x80:
+                raise ValueError("tigr-compression: decompressed data is not valid UTF-8")
+            b1c: int = data[i + 1]
+            b2c: int = data[i + 2]
+            b3c: int = data[i + 3]
+            cp3: int = ((b0 & 0x07) << 18) | ((b1c & 0x3f) << 12) | ((b2c & 0x3f) << 6) | (b3c & 0x3f)
+            out = out + chr(cp3)
+            i = i + 4
+        else:
+            raise ValueError("tigr-compression: decompressed data is not valid UTF-8")
+    return out
+
+def gzip_decompress(b64: str) -> str:
+    data: list[int] = b64_decode(b64)
+    if len(data) < 18:
+        # 10-byte fixed header + 8-byte trailer is the absolute minimum
+        # length of any gzip stream, even one wrapping zero bytes of
+        # DEFLATE payload.
+        raise ValueError("tigr-compression: truncated gzip stream (shorter than header+trailer)")
+    if data[0] != 0x1f or data[1] != 0x8b:
+        raise ValueError("tigr-compression: not a gzip stream (bad magic bytes)")
+    if data[2] != 8:
+        raise ValueError("tigr-compression: unsupported gzip compression method (only CM=8/deflate is supported)")
+    flg: int = data[3]
+    pos: int = 10
+    if flg & 4 != 0:
+        if pos + 2 > len(data):
+            raise ValueError("tigr-compression: truncated gzip header (FEXTRA)")
+        xlen: int = _u16le(data, pos)
+        pos = pos + 2 + xlen
+    if flg & 8 != 0:
+        pos = _skip_cstring(data, pos)
+    if flg & 16 != 0:
+        pos = _skip_cstring(data, pos)
+    if flg & 2 != 0:
+        pos = pos + 2
+    if pos + 8 > len(data):
+        raise ValueError("tigr-compression: truncated gzip stream (no room for the CRC32+ISIZE trailer)")
+    payload_end: int = len(data) - 8
+    if payload_end < pos:
+        raise ValueError("tigr-compression: truncated gzip stream (header overruns the trailer)")
+
+    payload: list[int] = []
+    i: int = pos
+    while i < payload_end:
+        payload.append(data[i])
+        i = i + 1
+
+    # tigr-deflate's inflate() raises ValueError itself (ONO-0496) on a
+    # corrupt/truncated DEFLATE payload - that propagates unchanged, no
+    # try/except needed here.
+    decompressed_hex: str = inflate(bytes_to_hex(payload))
+    decompressed: list[int] = hex_to_bytes(decompressed_hex)
+
+    stored_crc32: int = _u32le(data, payload_end)
+    stored_isize: int = _u32le(data, payload_end + 4)
+    if crc32(decompressed) != stored_crc32:
+        raise ValueError("tigr-compression: gzip CRC32 trailer mismatch (corrupt stream)")
+    if len(decompressed) % 4294967296 != stored_isize:
+        raise ValueError("tigr-compression: gzip ISIZE trailer mismatch (corrupt stream)")
+
+    return _utf8_bytes_to_str(decompressed)

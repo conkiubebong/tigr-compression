@@ -1,0 +1,25 @@
+{
+  "name": "tigr-compression",
+  "description": "Decompress gzip data using the Tigr compression modules.",
+  "latest": "v0.1.5",
+  "versions": {
+    "v0.1.5": {
+      "url": "https://github.com/conkiubebong/tigr-compression/releases/download/v0.1.5/tigr-compression-v0.1.5.zip",
+      "sha256": "6c48300f2e54e2de2f599e055348c9b1ff9365084921cfb1a5b7dbc3115c5000",
+      "date": "2026-12-11",
+      "dependencies": {
+        "tigr-base64": "v0.1.5",
+        "tigr-bytesutil": "v0.1.5",
+        "tigr-checksums": "v0.1.5",
+        "tigr-deflate": "v0.1.5"
+      }
+    }
+  },
+  "imports": [
+    "compression"
+  ],
+  "verified_targets": [
+    "windows-x64",
+    "linux-x64"
+  ]
+}
