@@ -1,6 +1,15 @@
 # Module map
 
-Generated from the current .tg source tree for **tigr-compression**.
+## Capabilities
+
+Install `tigr-compression` with `daomai install tigr-compression`. Public import `compression` is implemented by `compression.tg`. The current build uses `base64`, `crc32`, and `deflate` directly. DEFLATE's legacy API also uses the `hexcodec` dependency. [README examples](README.md#import)
+
+| Capability | API | Verified targets |
+| --- | --- | --- |
+| Binary gzip members, aggregate output cap and CRC/ISIZE validation | `gzip_decompress_bytes` | Windows x64, glibc Linux x64 |
+| Base64 gzip to validated UTF-8 text | `gzip_decompress` | Windows x64, glibc Linux x64 |
+
+The generated snapshot below predates the binary API and the removal of the direct hex conversion dependency.
 
 - Distribution/import identifiers: `compression`
 

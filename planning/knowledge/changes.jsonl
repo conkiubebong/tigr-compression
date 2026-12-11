@@ -1,0 +1,1 @@
+{"ticket":"ONO-0530","summary":"Decode bounded binary and concatenated gzip members with header and trailer validation while retaining the Base64-to-text entry point."}
