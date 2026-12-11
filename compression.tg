@@ -1,7 +1,9 @@
-"""RFC 1952 gzip decoding using the Tigr raw DEFLATE decoder."""
+"""RFC 1952 gzip and RFC 1950 zlib wrappers for Tigr DEFLATE."""
 
 from base64 import b64_decode
 from crc32 import crc32
+from compression_zlib import zlib_compress_bytes, zlib_decompress_bytes
+from deflate_encoder import deflate_bytes
 from deflate import State, inflate_at, inflate_source
 
 
@@ -86,6 +88,26 @@ def gzip_decompress_bytes(data: list[int], max_output: int) -> list[int]:
         start: int = _header_end(data, cursor)
         inflate_at(decoded, start, max_output - len(output))
         cursor = _finish_member(data, decoded, output)
+    return output
+
+
+def _append_u32le(output: list[int], value: int) -> None:
+    for shift in range(0, 32, 8):
+        output.append((value >> shift) & 255)
+
+
+def gzip_compress_bytes(data: list[int]) -> list[int]:
+    """Encode byte values as one deterministic RFC 1952 gzip member.
+
+    Writes a minimal header with zero modification time and an unknown OS.
+    Raises ValueError for input items outside 0 through 255.
+    """
+    payload: list[int] = deflate_bytes(data)
+    output: list[int] = [31, 139, 8, 0, 0, 0, 0, 0, 0, 255]
+    for byte in payload:
+        output.append(byte)
+    _append_u32le(output, crc32(data))
+    _append_u32le(output, len(data) % 4294967296)
     return output
 
 

@@ -1,1 +1,2 @@
 {"ticket":"ONO-0530","summary":"Decode bounded binary and concatenated gzip members with header and trailer validation while retaining the Base64-to-text entry point."}
+{"ticket":"ONO-0539","summary":"Encode deterministic gzip and zlib wrappers and decode bounded zlib with an advertised window and Adler-32 validation."}
