@@ -1,0 +1,59 @@
+﻿"""CRC-32 (IEEE) and Adler-32 over a range of a byte list, tuned for streaming codecs.
+
+The functions take and return finalized checksums, so they chain exactly like
+`crc32_update` and `adler32_update` in tigr-checksums, but they work on a
+slice of the buffer without copying and avoid a division per byte.
+"""
+
+
+def _build_crc_tables() -> list[int]:
+    tables: list[int] = [0] * 1024
+    for i in range(256):
+        c: int = i
+        for k in range(8):
+            if (c & 1) != 0:
+                c = 0xEDB88320 ^ (c >> 1)
+            else:
+                c = c >> 1
+        tables[i] = c
+    for i in range(256):
+        c2: int = tables[i]
+        for t in range(1, 4):
+            c2 = tables[c2 & 255] ^ (c2 >> 8)
+            tables[t * 256 + i] = c2
+    return tables
+
+
+CRC_TABLES: list[int] = _build_crc_tables()
+
+
+def crc32_range(previous: int, data: list[int], start: int, end: int) -> int:
+    """Extend a CRC-32 with data[start:end]. Items are masked to 0..255."""
+    crc: int = (previous ^ 0xFFFFFFFF) & 0xFFFFFFFF
+    i: int = start
+    while i + 4 <= end:
+        crc ^= (data[i] & 255) | ((data[i + 1] & 255) << 8) | ((data[i + 2] & 255) << 16) | ((data[i + 3] & 255) << 24)
+        crc = CRC_TABLES[768 + (crc & 255)] ^ CRC_TABLES[512 + ((crc >> 8) & 255)] ^ CRC_TABLES[256 + ((crc >> 16) & 255)] ^ CRC_TABLES[crc >> 24]
+        i += 4
+    while i < end:
+        crc = CRC_TABLES[(crc ^ data[i]) & 255] ^ (crc >> 8)
+        i += 1
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+
+def adler32_range(previous: int, data: list[int], start: int, end: int) -> int:
+    """Extend an Adler-32 with data[start:end]. Items are masked to 0..255."""
+    a: int = previous & 0xFFFF
+    b: int = (previous >> 16) & 0xFFFF
+    i: int = start
+    while i < end:
+        stop: int = i + 5552
+        if stop > end:
+            stop = end
+        while i < stop:
+            a += data[i] & 255
+            b += a
+            i += 1
+        a = a % 65521
+        b = b % 65521
+    return (b << 16) | a

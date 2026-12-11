@@ -1,73 +1,8 @@
 """RFC 1952 gzip and RFC 1950 zlib wrappers for Tigr DEFLATE."""
 
 from base64 import b64_decode
-from crc32 import crc32
-from compression_zlib import zlib_compress_bytes, zlib_decompress_bytes
-from deflate_encoder import deflate_bytes
-from deflate import State, inflate_at, inflate_source
-
-
-def _u16le(data: list[int], pos: int) -> int:
-    return data[pos] + data[pos + 1] * 256
-
-
-def _u32le(data: list[int], pos: int) -> int:
-    return _u16le(data, pos) + _u16le(data, pos + 2) * 65536
-
-
-def _skip_cstring(data: list[int], start: int) -> int:
-    cursor: int = start
-    while cursor < len(data) and data[cursor] != 0:
-        cursor += 1
-    if cursor == len(data):
-        raise ValueError("tigr-compression: unterminated gzip name or comment")
-    return cursor + 1
-
-
-def _header_end(data: list[int], start: int) -> int:
-    if len(data) - start < 18:
-        raise ValueError("tigr-compression: truncated gzip member")
-    if data[start] != 31 or data[start + 1] != 139:
-        raise ValueError("tigr-compression: invalid gzip member magic")
-    if data[start + 2] != 8:
-        raise ValueError("tigr-compression: unsupported gzip compression method")
-    flags: int = data[start + 3]
-    if (flags & 224) != 0:
-        raise ValueError("tigr-compression: reserved gzip header flags")
-    cursor: int = start + 10
-    if (flags & 4) != 0:
-        size: int = _u16le(data, cursor)
-        cursor += 2 + size
-        if cursor > len(data):
-            raise ValueError("tigr-compression: truncated gzip extra field")
-    if (flags & 8) != 0:
-        cursor = _skip_cstring(data, cursor)
-    if (flags & 16) != 0:
-        cursor = _skip_cstring(data, cursor)
-    if (flags & 2) != 0:
-        if len(data) - cursor < 2:
-            raise ValueError("tigr-compression: truncated gzip header CRC")
-        header: list[int] = data[start:cursor]
-        if (crc32(header) & 65535) != _u16le(data, cursor):
-            raise ValueError("tigr-compression: gzip header CRC mismatch")
-        cursor += 2
-    if len(data) - cursor < 10:
-        raise ValueError("tigr-compression: missing gzip payload or trailer")
-    return cursor
-
-
-def _finish_member(data: list[int], decoded: State, output: list[int]) -> int:
-    trailer: int = decoded.pos
-    if len(data) - trailer < 8:
-        raise ValueError("tigr-compression: truncated gzip trailer")
-    member: list[int] = decoded.out[:]
-    if crc32(member) != _u32le(data, trailer):
-        raise ValueError("tigr-compression: gzip CRC32 trailer mismatch")
-    if len(member) % 4294967296 != _u32le(data, trailer + 4):
-        raise ValueError("tigr-compression: gzip ISIZE trailer mismatch")
-    for byte in member:
-        output.append(byte)
-    return trailer + 8
+from compression_stream import GzipDecoder, GzipEncoder, ZlibDecoder, ZlibEncoder, gzip_decoder, gzip_encoder, zlib_decoder, zlib_encoder
+from compression_zlib import zlib_compress_bytes, zlib_compress_level, zlib_decompress_bytes
 
 
 def gzip_decompress_bytes(data: list[int], max_output: int) -> list[int]:
@@ -81,35 +16,27 @@ def gzip_decompress_bytes(data: list[int], max_output: int) -> list[int]:
     for byte in data:
         if byte < 0 or byte > 255:
             raise ValueError("tigr-compression: gzip input contains a non-byte")
-    cursor: int = 0
-    output: list[int] = []
-    decoded: State = inflate_source(data)
-    while cursor < len(data):
-        start: int = _header_end(data, cursor)
-        inflate_at(decoded, start, max_output - len(output))
-        cursor = _finish_member(data, decoded, output)
-    return output
+    dec: GzipDecoder = gzip_decoder(max_output, True)
+    out: list[int] = dec.feed(data)
+    dec.finish()
+    return out
 
 
-def _append_u32le(output: list[int], value: int) -> None:
-    for shift in range(0, 32, 8):
-        output.append((value >> shift) & 255)
+def gzip_compress_level(data: list[int], level: int) -> list[int]:
+    """Encode byte values as one deterministic RFC 1952 gzip member at level 0 to 9 (-1 means 6)."""
+    enc: GzipEncoder = gzip_encoder(level)
+    out: list[int] = enc.feed(data)
+    out.extend(enc.finish())
+    return out
 
 
 def gzip_compress_bytes(data: list[int]) -> list[int]:
-    """Encode byte values as one deterministic RFC 1952 gzip member.
+    """Encode byte values as one deterministic RFC 1952 gzip member (level 6).
 
     Writes a minimal header with zero modification time and an unknown OS.
     Raises ValueError for input items outside 0 through 255.
     """
-    payload: list[int] = deflate_bytes(data)
-    output: list[int] = [31, 139, 8, 0, 0, 0, 0, 0, 0, 255]
-    for byte in payload:
-        output.append(byte)
-    _append_u32le(output, crc32(data))
-    _append_u32le(output, len(data) % 4294967296)
-    return output
-
+    return gzip_compress_level(data, 6)
 
 def _utf8_string(data: list[int]) -> str:
     chars: list[str] = []

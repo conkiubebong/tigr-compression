@@ -1,31 +1,30 @@
-# Module map
+﻿# Module map
 
 ## Capabilities
 
-Install `tigr-compression` with `daomai install tigr-compression`. Public import `compression` is implemented by `compression.tg`. The gzip API uses `base64`, `crc32`, `deflate` and `deflate_encoder`. Its zlib exports come from `compression_zlib.tg`, which uses `adler32`, `deflate` and `deflate_encoder`. DEFLATE's legacy API also uses the `hexcodec` dependency. [README examples](README.md#import)
+Install `tigr-compression` with `daomai install tigr-compression`.
 
-| Capability | API | Verified targets |
-| --- | --- | --- |
-| Encode deterministic gzip and zlib byte streams | `gzip_compress_bytes`, `zlib_compress_bytes` | Windows x64, glibc Linux x64 |
-| Decode one bounded zlib stream with the advertised window and Adler-32 | `zlib_decompress_bytes` | Windows x64, glibc Linux x64 |
-| Binary gzip members, aggregate output cap and CRC/ISIZE validation | `gzip_decompress_bytes` | Windows x64, glibc Linux x64 |
-| Base64 gzip to validated UTF-8 text | `gzip_decompress` | Windows x64, glibc Linux x64 |
-
-The generated snapshot below predates the binary APIs and the removal of the direct hex conversion dependency.
-
-- Distribution/import identifiers: `compression`
+| Capability | API | Import | Verified targets |
+| --- | --- | --- | --- |
+| Streaming gzip decode (multi-member, output cap, CRC-32, ISIZE) | `gzip_decoder`, `GzipDecoder.feed`, `finish`, `finished`, `unused`, `total_out`, `gzip_header_length` | `compression_stream` | windows-x64, linux-x64 |
+| Streaming zlib decode (window, dictionary, Adler-32) | `zlib_decoder`, `ZlibDecoder.set_dictionary`, `feed`, `finish`, `finished`, `unused`, `total_out` | `compression_stream` | windows-x64, linux-x64 |
+| Streaming encoders with flush | `zlib_encoder`, `ZlibEncoder`, `gzip_encoder`, `GzipEncoder.set_header` | `compression_stream` | windows-x64, linux-x64 |
+| One-shot zlib | `zlib_compress_bytes`, `zlib_compress_level`, `zlib_decompress_bytes` | `compression_zlib`, `compression` | windows-x64, linux-x64 |
+| One-shot gzip | `gzip_compress_bytes`, `gzip_compress_level`, `gzip_decompress_bytes`, `gzip_decompress` | `compression` | windows-x64, linux-x64 |
+| Range checksums | `crc32_range`, `adler32_range`, `CRC_TABLES` | `compression_checks` | windows-x64, linux-x64 |
 
 ## Source ownership
 
-- `compression.tg`
-
-## Public API
-
-- `compression.tg` — `gzip_decompress(b64: str)`
+- `compression.tg`: gzip one-shot API, Base64 text API, re-exports of the zlib functions and streaming classes.
+- `compression_stream.tg`: the four streaming classes and the gzip header parser.
+- `compression_zlib.tg`: one-shot zlib API.
+- `compression_checks.tg`: CRC-32 and Adler-32 over buffer ranges.
 
 ## Dependencies
 
-- `compression.tg` → `base64`
-- `compression.tg` → `crc32`
-- `compression.tg` → `deflate`
-- `compression.tg` → `hexcodec`
+- `compression.tg` -> `base64` (`tigr-base64`), `compression_stream`, `compression_zlib`
+- `compression_stream.tg` -> `deflate`, `deflate_encoder` (`tigr-deflate`), `compression_checks`
+- `compression_zlib.tg` -> `compression_stream`
+- `tigr-bytesutil` is required at run time by `tigr-deflate` (legacy hexadecimal API).
+
+Consumers in the ecosystem: none found in `E:\github\tigr-*` or `DaoMaiViewPhone-Tigr` imports at the time of release (the old `compression` and `compression_zlib` names are unchanged).

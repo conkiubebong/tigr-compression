@@ -1,6 +1,6 @@
 {
   "name": "tigr-compression",
-  "description": "Decompress gzip data using the Tigr compression modules.",
+  "description": "Streaming zlib and gzip encoders and decoders with CRC-32 and Adler-32 checks and output caps.",
   "latest": "v0.1.5",
   "versions": {
     "v0.1.5": {

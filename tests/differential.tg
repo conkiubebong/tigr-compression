@@ -1,0 +1,102 @@
+"""Differential driver for tigr-compression against the Go and Rust zlib references.
+
+  decode CORPUS REF   decode every REF/NAME.Ln.zlib and .gz (made by the reference) with one-shot and chunked decoders
+  encode CORPUS OUT   write OUT/NAME.Ln.zlib and .gz for levels 0, 1, 6 and 9 for the reference to verify
+Build the references from ../tigr-deflate/tests/reference (see README).
+"""
+
+import fs
+import sys
+from compression import gzip_compress_level, gzip_decompress_bytes, zlib_compress_level, zlib_decompress_bytes
+from compression_stream import gzip_decoder, gzip_encoder, zlib_decoder, GzipDecoder, GzipEncoder, ZlibDecoder
+
+LEVELS: list[int] = [0, 1, 6, 9]
+
+
+def names(corpus: str) -> list[str]:
+    result: list[str] = []
+    for line in fs.read_text(corpus + "/manifest.txt").replace("\r\n", "\n").split("\n"):
+        if line != "":
+            result.append(line)
+    return result
+
+
+def chunked_gzip(packed: list[int], chunk: int, cap: int) -> list[int]:
+    dec: GzipDecoder = gzip_decoder(cap, True)
+    out: list[int] = []
+    pos: int = 0
+    while pos < len(packed):
+        end: int = pos + chunk
+        if end > len(packed):
+            end = len(packed)
+        out.extend(dec.feed(packed[pos:end]))
+        pos = end
+    dec.finish()
+    return out
+
+
+def chunked_zlib(packed: list[int], chunk: int, cap: int) -> list[int]:
+    dec: ZlibDecoder = zlib_decoder(cap)
+    out: list[int] = []
+    pos: int = 0
+    while pos < len(packed):
+        end: int = pos + chunk
+        if end > len(packed):
+            end = len(packed)
+        out.extend(dec.feed(packed[pos:end]))
+        pos = end
+    dec.finish()
+    return out
+
+
+def decode(corpus: str, ref: str) -> None:
+    passed: int = 0
+    for name in names(corpus):
+        want: list[int] = fs.read_bytes(corpus + "/" + name + ".bin")
+        for level in range(0, 10):
+            zpath: str = ref + "/" + name + ".L" + str(level) + ".zlib"
+            gpath: str = ref + "/" + name + ".L" + str(level) + ".gz"
+            if not fs.exists(zpath):
+                continue
+            z: list[int] = fs.read_bytes(zpath)
+            g: list[int] = fs.read_bytes(gpath)
+            assert zlib_decompress_bytes(z, len(want)) == want
+            assert gzip_decompress_bytes(g, len(want)) == want
+            if level == 6:
+                for chunk in [1, 13, 4096, 70000]:
+                    if chunk == 1 and len(z) > 6000:
+                        continue
+                    assert chunked_zlib(z, chunk, len(want)) == want
+                    assert chunked_gzip(g, chunk, len(want)) == want
+            passed += 2
+    print("decode passed", passed)
+
+
+def encode(corpus: str, out: str) -> None:
+    count: int = 0
+    for name in names(corpus):
+        data: list[int] = fs.read_bytes(corpus + "/" + name + ".bin")
+        for level in LEVELS:
+            z: list[int] = zlib_compress_level(data, level)
+            g: list[int] = gzip_compress_level(data, level)
+            fs.write_bytes(out + "/" + name + ".L" + str(level) + ".zlib", z)
+            fs.write_bytes(out + "/" + name + ".L" + str(level) + ".gz", g)
+            assert zlib_decompress_bytes(z, len(data)) == data
+            assert gzip_decompress_bytes(g, len(data)) == data
+            count += 2
+    enc: GzipEncoder = gzip_encoder(6)
+    enc.set_header(1700000000, 3, [110, 97, 109, 101, 46, 116, 120, 116], [97, 32, 99, 111, 109, 109, 101, 110, 116])
+    hdr: list[int] = enc.feed([112, 97, 121, 108, 111, 97, 100])
+    hdr.extend(enc.finish())
+    fs.write_bytes(out + "/hdr_fields.gz", hdr)
+    print("encoded", count)
+
+
+def main(args: list[str]) -> None:
+    if args[0] == "decode":
+        decode(args[1], args[2])
+    else:
+        encode(args[1], args[2])
+
+
+main(sys.argv[1:])

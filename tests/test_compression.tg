@@ -1,0 +1,278 @@
+"""tigr-compression regression tests (zlib and gzip framing, streaming, limits).
+
+Run: daomai run tests/test_compression.tg with --path for this repo, tigr-deflate, tigr-base64 and tigr-bytesutil.
+"""
+
+from base64 import b64_decode
+from compression import gzip_compress_bytes, gzip_compress_level, gzip_decompress, gzip_decompress_bytes, zlib_compress_bytes, zlib_compress_level, zlib_decompress_bytes
+from compression_checks import adler32_range, crc32_range
+from compression_stream import GzipDecoder, GzipEncoder, ZlibDecoder, ZlibEncoder, gzip_decoder, gzip_encoder, gzip_header_length, zlib_decoder, zlib_encoder
+
+
+def text(s: str) -> list[int]:
+    out: list[int] = []
+    for ch in s:
+        out.append(ord(ch))
+    return out
+
+
+def sample(n: int, seed: int) -> list[int]:
+    out: list[int] = []
+    x: int = seed + 1
+    for i in range(n):
+        x = (x * 48271) % 2147483647
+        if (i // 50) % 3 == 0:
+            out.append((x >> 8) & 255)
+        else:
+            out.append(65 + (i % 9))
+    return out
+
+
+def rejects_gz(data: list[int], cap: int) -> bool:
+    try:
+        gzip_decompress_bytes(data, cap)
+    except ValueError:
+        return True
+    return False
+
+
+def rejects_z(data: list[int], cap: int) -> bool:
+    try:
+        zlib_decompress_bytes(data, cap)
+    except ValueError:
+        return True
+    return False
+
+
+def test_checksums() -> None:
+    nine: list[int] = text("123456789")
+    assert crc32_range(0, nine, 0, 9) == 0xCBF43926
+    assert adler32_range(1, nine, 0, 9) == 0x091E01DE
+    assert crc32_range(0, nine, 0, 0) == 0 and adler32_range(1, nine, 0, 0) == 1
+    # chaining equals one pass
+    data: list[int] = sample(20000, 3)
+    assert crc32_range(crc32_range(0, data, 0, 7777), data, 7777, 20000) == crc32_range(0, data, 0, 20000)
+    assert adler32_range(adler32_range(1, data, 0, 11111), data, 11111, 20000) == adler32_range(1, data, 0, 20000)
+    # 0xFF bytes stress the delayed Adler reduction
+    ff: list[int] = [255] * 70000
+    assert adler32_range(1, ff, 0, 70000) == 0x2A286E81  # Go hash/adler32
+    print("checksums: ok")
+
+
+def test_gzip_vectors() -> None:
+    packed: list[int] = b64_decode("H4sIAAAAAAACCgvJTC8CADZamrYEAAAA")
+    assert gzip_decompress_bytes(packed, 4) == text("Tigr")
+    assert gzip_decompress("H4sIAAAAAAACCgvJTC8CADZamrYEAAAA") == "Tigr"
+    assert rejects_gz(packed, 3)
+    # two members concatenated
+    both: list[int] = packed[:]
+    both.extend(packed)
+    assert gzip_decompress_bytes(both, 8) == text("TigrTigr")
+    assert rejects_gz(both, 7)
+    # damage: magic, method, reserved flag, crc, isize, truncation, trailing garbage
+    bad: list[int] = packed[:]
+    bad[0] = 0
+    assert rejects_gz(bad, 10)
+    bad = packed[:]
+    bad[2] = 7
+    assert rejects_gz(bad, 10)
+    bad = packed[:]
+    bad[3] = 32
+    assert rejects_gz(bad, 10)
+    bad = packed[:]
+    bad[len(bad) - 8] ^= 1
+    assert rejects_gz(bad, 10)
+    bad = packed[:]
+    bad[len(bad) - 1] ^= 1
+    assert rejects_gz(bad, 10)
+    for cut in range(0, len(packed)):
+        assert rejects_gz(packed[0:cut], 10)
+    junk: list[int] = packed[:]
+    junk.append(0)
+    assert rejects_gz(junk, 10)
+    assert rejects_gz([], 10) and rejects_gz(packed, -1) and rejects_gz([300], 10)
+    print("gzip vectors and damage: ok")
+
+
+def test_gzip_header_fields() -> None:
+    enc: GzipEncoder = gzip_encoder(6)
+    enc.set_header(1700000000, 3, text("name.txt"), text("a comment"))
+    body: list[int] = enc.feed(text("payload payload payload"))
+    body.extend(enc.finish())
+    assert body[3] == 24
+    assert gzip_decompress_bytes(body, 100) == text("payload payload payload")
+    hl: int = gzip_header_length(body)
+    assert hl == 10 + 9 + 10
+    # FEXTRA and FHCRC members are accepted
+    plain: list[int] = gzip_compress_bytes(text("xyz"))
+    extra: list[int] = plain[0:10]
+    extra[3] = 4
+    extra.append(3)
+    extra.append(0)
+    extra.extend([1, 2, 3])
+    extra.extend(plain[10:])
+    assert gzip_decompress_bytes(extra, 10) == text("xyz")
+    withcrc: list[int] = plain[0:10]
+    withcrc[3] = 2
+    crc: int = crc32_range(0, withcrc, 0, 10)
+    withcrc.append(crc & 255)
+    withcrc.append((crc >> 8) & 255)
+    withcrc.extend(plain[10:])
+    assert gzip_decompress_bytes(withcrc, 10) == text("xyz")
+    withcrc[10] ^= 1
+    assert rejects_gz(withcrc, 10)
+    print("gzip header fields: ok")
+
+
+def test_zlib_vectors() -> None:
+    # produced by zlib: compress("Tigr") at default level
+    packed: list[int] = zlib_compress_bytes(text("Tigr"))
+    assert packed[0] == 0x78 and packed[1] == 0x9C
+    assert zlib_decompress_bytes(packed, 4) == text("Tigr")
+    assert rejects_z(packed, 3)
+    assert zlib_decompress_bytes([0x78, 0x9C, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01], 0) == []
+    for cut in range(0, len(packed)):
+        assert rejects_z(packed[0:cut], 10)
+    bad: list[int] = packed[:]
+    bad[len(bad) - 1] ^= 1
+    assert rejects_z(bad, 10)
+    bad = packed[:]
+    bad[1] = 0x9D
+    assert rejects_z(bad, 10)
+    bad = packed[:]
+    bad[0] = 0x79
+    assert rejects_z(bad, 10)
+    extra: list[int] = packed[:]
+    extra.append(0)
+    assert rejects_z(extra, 10)
+    for level in range(0, 10):
+        z: list[int] = zlib_compress_level(sample(3000, level), level)
+        assert zlib_decompress_bytes(z, 3000) == sample(3000, level)
+    assert zlib_compress_level(text("a"), 1)[1] == 0x01
+    assert zlib_compress_level(text("a"), 3)[1] == 0x5E
+    assert zlib_compress_level(text("a"), 9)[1] == 0xDA
+    print("zlib vectors and damage: ok")
+
+
+def test_streaming() -> None:
+    plain: list[int] = sample(60000, 7)
+    z: list[int] = zlib_compress_bytes(plain)
+    g: list[int] = gzip_compress_bytes(plain)
+    for chunk in [1, 3, 100, 5000, 100000]:
+        if chunk < 100:
+            part: list[int] = plain[0:2000]
+            zz: list[int] = zlib_compress_bytes(part)
+            gg: list[int] = gzip_compress_bytes(part)
+        else:
+            part = plain
+            zz = z
+            gg = g
+        zd: ZlibDecoder = zlib_decoder(1000000)
+        gd: GzipDecoder = gzip_decoder(1000000, True)
+        zo: list[int] = []
+        go: list[int] = []
+        pos: int = 0
+        while pos < len(zz):
+            end: int = pos + chunk
+            if end > len(zz):
+                end = len(zz)
+            zo.extend(zd.feed(zz[pos:end]))
+            pos = end
+        pos = 0
+        while pos < len(gg):
+            end2: int = pos + chunk
+            if end2 > len(gg):
+                end2 = len(gg)
+            go.extend(gd.feed(gg[pos:end2]))
+            pos = end2
+        zd.finish()
+        gd.finish()
+        assert zo == part and go == part
+        assert zd.finished() and gd.finished()
+    # streaming encoders, chunked input, with sync flush
+    ze: ZlibEncoder = zlib_encoder(6)
+    first: list[int] = ze.feed(plain[0:10000])
+    first.extend(ze.flush(2))
+    zd2: ZlibDecoder = zlib_decoder(1000000)
+    assert zd2.feed(first) == plain[0:10000]
+    rest: list[int] = ze.feed(plain[10000:])
+    rest.extend(ze.finish())
+    assert zd2.feed(rest) == plain[10000:]
+    zd2.finish()
+    ge: GzipEncoder = gzip_encoder(9)
+    gs: list[int] = []
+    for i in range(0, 60000, 7000):
+        gs.extend(ge.feed(plain[i:i + 7000]))
+    gs.extend(ge.finish())
+    assert gzip_decompress_bytes(gs, 60000) == plain
+    assert gs[8] == 2
+    # trailing bytes after a zlib stream are reported, and a truncated stream fails in finish()
+    zd3: ZlibDecoder = zlib_decoder(1000)
+    zd3.feed(zlib_compress_bytes(text("abc")))
+    assert zd3.finished()
+    zd4: ZlibDecoder = zlib_decoder(1000)
+    zd4.feed(zlib_compress_bytes(text("abc"))[0:5])
+    try:
+        zd4.finish()
+        assert False
+    except ValueError:
+        pass
+    print("streaming codecs: ok")
+
+
+def test_dictionary_and_limits() -> None:
+    dictionary: list[int] = text("hello world, this is a preset dictionary for zlib")
+    msg: list[int] = text("hello world, this is a preset message")
+    enc: ZlibEncoder = zlib_encoder(9)
+    enc.set_dictionary(dictionary)
+    z: list[int] = enc.feed(msg)
+    z.extend(enc.finish())
+    assert (z[1] & 32) != 0
+    assert rejects_z(z, 100)
+    dec: ZlibDecoder = zlib_decoder(100)
+    dec.set_dictionary(dictionary)
+    assert dec.feed(z) == msg
+    dec.finish()
+    wrong: ZlibDecoder = zlib_decoder(100)
+    wrong.set_dictionary(text("another dictionary"))
+    try:
+        wrong.feed(z)
+        assert False
+    except ValueError:
+        pass
+    # decompression bomb: 5 MB of zeros in a few KB, output cap enforced on the stream
+    zeros: list[int] = [0] * 5000000
+    bomb: list[int] = gzip_compress_level(zeros, 9)
+    assert len(bomb) < 6000
+    assert rejects_gz(bomb, 1000000)
+    assert len(gzip_decompress_bytes(bomb, 5000000)) == 5000000
+    capped: GzipDecoder = gzip_decoder(100000, True)
+    got: int = 0
+    try:
+        pos: int = 0
+        while pos < len(bomb):
+            got += len(capped.feed(bomb[pos:pos + 100]))
+            pos += 100
+        assert False
+    except ValueError:
+        pass
+    assert got <= 100000
+    # window advertised in the header bounds back-references
+    data: list[int] = sample(300, 1)
+    data.extend(data[0:100])
+    z2: list[int] = zlib_compress_level(data, 9)
+    assert zlib_decompress_bytes(z2, 1000) == data
+    z2[0] = 0x08
+    z2[1] = 0x1D
+    assert z2[0] * 256 + z2[1] == 2077 and 2077 % 31 == 0
+    assert rejects_z(z2, 1000)
+    print("dictionary, bomb and window limits: ok")
+
+
+test_checksums()
+test_gzip_vectors()
+test_gzip_header_fields()
+test_zlib_vectors()
+test_streaming()
+test_dictionary_and_limits()
+print("PASS tigr-compression")

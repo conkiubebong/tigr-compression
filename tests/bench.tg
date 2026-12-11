@@ -1,0 +1,14 @@
+﻿import fs
+import sys
+import time
+from compression import gzip_compress_level, gzip_decompress_bytes
+def main(args: list[str]) -> None:
+    data: list[int] = fs.read_bytes(args[0])
+    t0: float = time.monotonic()
+    g: list[int] = gzip_compress_level(data, 6)
+    t1: float = time.monotonic()
+    o: list[int] = gzip_decompress_bytes(g, len(data))
+    t2: float = time.monotonic()
+    mb: float = float(len(data)) / 1000000.0
+    print("gzip6 in", len(data), "out", len(g), "compress_MBps", mb / (t1 - t0), "decompress_MBps", mb / (t2 - t1))
+main(sys.argv[1:])
